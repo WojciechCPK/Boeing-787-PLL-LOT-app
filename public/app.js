@@ -102,10 +102,27 @@
 
   L.control.layers({ 'Ciemny radar': darkTiles, 'Mapa jasna': lightTiles }, null, { position: 'topright' }).addTo(map);
 
+  // Dynamically resize aircraft icons when map zoom changes
+  map.on('zoomend', () => {
+    if (state.aircraft.length > 0) {
+      updateMapMarkers(state.aircraft);
+    }
+  });
+
+  function getIconSizeForZoom(zoom) {
+    if (zoom <= 2) return 20;
+    if (zoom === 3) return 23;
+    if (zoom <= 5) return 27;
+    if (zoom <= 7) return 32;
+    return 36;
+  }
+
   function createPlaneIcon(ac) {
     const isSelected = state.selectedHex === ac.hex;
     const isGrounded = ac.status === 'ground' || ac.status === 'offline';
     const isB789 = ac.icaoType === 'B789';
+    const zoom = map.getZoom();
+    const size = getIconSizeForZoom(zoom) + (isSelected ? 4 : 0);
 
     const fill = isSelected
       ? '#ef4444'
@@ -114,30 +131,32 @@
         : ac.status === 'offline'
           ? '#94a3b8'
           : isB789
-            ? '#f5b841'
+            ? '#fbbf24'
             : '#38bdf8';
 
     const deg = typeof ac.trackDeg === 'number' ? ac.trackDeg : 0;
     const label = ac.callsign && ac.callsign !== ac.reg ? `${ac.callsign} · ${ac.reg}` : ac.reg;
     const labelClass = isSelected ? 'plane-label is-selected' : 'plane-label';
 
-    // Distinct parked/ground stand icon vs. flying Dreamliner icon
+    // Sleek parked Dreamliner on apron ring vs. airborne Dreamliner silhouette
     const svgHtml = isGrounded
       ? `
-        <svg class="plane-svg" width="28" height="28" viewBox="0 0 28 28">
-          <circle cx="14" cy="14" r="12" fill="#0b1933" stroke="${fill}" stroke-width="2.2" />
-          <path fill="${fill}" d="M10.5 20V8h4.7c2.4 0 4 1.4 4 3.7 0 2.3-1.6 3.7-4 3.7h-2.3V20h-2.4zm2.4-6.6h2c1.2 0 1.9-.6 1.9-1.7s-.7-1.7-1.9-1.7h-2v3.4z" />
+        <svg class="plane-svg plane-svg-ground" width="${size}" height="${size}" viewBox="0 0 32 32">
+          <circle cx="16" cy="16" r="14" fill="rgba(7, 15, 30, 0.86)" stroke="${fill}" stroke-width="1.6" stroke-dasharray="3 2.2" />
+          <path fill="${fill}" opacity="0.95" transform="translate(4 4) scale(1)"
+            d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
         </svg>
       `
       : `
-        <svg class="plane-svg" width="30" height="30" viewBox="0 0 24 24" style="transform: rotate(${deg}deg)">
-          <path fill="${fill}" stroke="#081121" stroke-width="0.9"
+        <svg class="plane-svg" width="${size}" height="${size}" viewBox="0 0 24 24" style="transform: rotate(${deg}deg)">
+          <path fill="${fill}" stroke="#050b16" stroke-width="0.9"
             d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
         </svg>
       `;
 
+    const wrapWidth = 120;
     const html = `
-      <div class="plane-marker-wrap">
+      <div class="plane-marker-wrap" style="width:${wrapWidth}px;">
         ${svgHtml}
         <span class="${labelClass}">${label}</span>
       </div>
@@ -146,8 +165,9 @@
     return L.divIcon({
       className: '',
       html,
-      iconSize: [96, 46],
-      iconAnchor: [15, 15],
+      iconSize: [wrapWidth, size + 22],
+      // Exact center of the SVG icon horizontally (wrapWidth / 2) and vertically (size / 2)
+      iconAnchor: [wrapWidth / 2, Math.round(size / 2)],
     });
   }
 
