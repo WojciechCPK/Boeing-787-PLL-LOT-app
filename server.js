@@ -1,6 +1,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { ReportManager, REPORT_INTERVAL_MS } = require('./lib/reportManager');
+const { FlightHistoryService } = require('./lib/flightHistory');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -117,13 +119,15 @@ function saveLastKnown(map) {
 }
 
 const lastKnownPositions = loadLastKnown();
+const flightHistory = new FlightHistoryService(DATA_DIR, LOT_B787_FLEET);
+const reportManager = new ReportManager(DATA_DIR, LOT_B787_FLEET);
 
-function getEstimatedParkCoords(index) {
+function getEstimatedParkCoords(index, baseLat = AIRPORTS.WAW.lat, baseLon = AIRPORTS.WAW.lon) {
   const col = index % 5;
   const row = Math.floor(index / 5);
   return {
-    lat: Number((AIRPORTS.WAW.lat + (row - 1) * 0.0018).toFixed(5)),
-    lon: Number((AIRPORTS.WAW.lon + (col - 2) * 0.0026).toFixed(5)),
+    lat: Number((baseLat + (row - 1) * 0.0018).toFixed(5)),
+    lon: Number((baseLon + (col - 2) * 0.0026).toFixed(5)),
   };
 }
 
@@ -208,18 +212,25 @@ function normalizeAircraft(fleetItem, fr24Item, adsbItem, index) {
 
   if (!hasFr24 && !hasAdsb) {
     const last = lastKnownPositions.get(fleetItem.hex);
-    const park = last || getEstimatedParkCoords(index);
+    const faLast = flightHistory.getForReg(fleetItem.reg)?.lastAirport;
+    const park = last
+      ? last
+      : faLast
+        ? getEstimatedParkCoords(index, faLast.lat, faLast.lon)
+        : getEstimatedParkCoords(index);
     return {
       ...fleetItem,
       status: 'offline',
       onGround: true,
-      isEstimatedPark: !last,
+      isEstimatedPark: !last && !faLast,
       parkedLabel: last
         ? `Ostatnia znana pozycja${last.destIata ? ` (${last.destIata})` : ''}`
-        : 'Brak sygnału (szac. baza WAW)',
-      callsign: last?.callsign || null,
+        : faLast
+          ? `Lotnisko postoju: ${faLast.iata} (${faLast.name || 'ostatnie lądowanie'})`
+          : 'Brak sygnału (szac. baza WAW)',
+      callsign: last?.callsign || faLast?.callsign || null,
       origIata: last?.origIata || null,
-      destIata: last?.destIata || null,
+      destIata: last?.destIata || faLast?.iata || null,
       lat: park.lat,
       lon: park.lon,
       altBaroFt: 0,
@@ -319,6 +330,8 @@ async function getFleetPayload(forceRefresh = false) {
       throw new Error(fr24Result.reason?.message || 'Brak odpowiedzi ze źródeł ADS-B');
     }
 
+    await flightHistory.ensureFresh(false);
+
     const sources = [];
     if (fr24Result.status === 'fulfilled') sources.push('FR24');
     if (adsbSource) sources.push(adsbSource);
@@ -333,6 +346,7 @@ async function getFleetPayload(forceRefresh = false) {
     );
 
     saveLastKnown(lastKnownPositions);
+    reportManager.recordSnapshot(aircraft);
 
     const payload = {
       source: sources.join(' + '),
@@ -470,6 +484,24 @@ async function getFlightRoute(origIata, destIata, callsign) {
   }
 }
 
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 65_536) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -527,9 +559,64 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === '/api/report' && req.method === 'GET') {
+    const historyByReg = await flightHistory.ensureFresh(false);
+    sendJson(res, 200, {
+      report: reportManager.buildReport(historyByReg),
+      emailStatus: reportManager.getStatus(),
+    });
+    return;
+  }
+
+  if (url.pathname === '/api/report/config' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const saved = reportManager.setRecipient(body.recipient || '');
+      sendJson(res, 200, {
+        ok: true,
+        recipient: saved,
+        emailStatus: reportManager.getStatus(),
+      });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message });
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/report/send' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const override = typeof body.recipient === 'string' ? body.recipient : null;
+      const historyByReg = await flightHistory.ensureFresh(false);
+      const result = await reportManager.sendReportNow(override, historyByReg);
+      sendJson(res, 200, {
+        ...result,
+        emailStatus: reportManager.getStatus(),
+      });
+    } catch (err) {
+      sendJson(res, 400, { sent: false, message: err.message, emailStatus: reportManager.getStatus() });
+    }
+    return;
+  }
+
   serveStaticFile(url.pathname, res);
 });
 
+// Background 5-min sampler so 24h report is collected even without open browser tabs
+setInterval(() => {
+  getFleetPayload(true).catch(() => {});
+}, 5 * 60 * 1000);
+
+// 24-hour automated email report scheduler
+setInterval(async () => {
+  const historyByReg = await flightHistory.ensureFresh(true).catch(() => new Map());
+  reportManager.sendReportNow(null, historyByReg).then((res) => {
+    console.log(`[Raport 24h] ${res.message}`);
+  });
+}, REPORT_INTERVAL_MS);
+
 server.listen(PORT, () => {
   console.log(`PLL LOT Boeing 787 Tracker uruchomiony na http://localhost:${PORT}`);
+  // Initial sample on startup
+  getFleetPayload(true).catch(() => {});
 });

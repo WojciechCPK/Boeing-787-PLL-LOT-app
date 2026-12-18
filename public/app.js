@@ -58,6 +58,15 @@
     detSubtitle: document.getElementById('det-subtitle'),
     detGrid: document.getElementById('det-grid'),
     closeDetailsBtn: document.getElementById('close-details-btn'),
+    reportBtn: document.getElementById('report-btn'),
+    reportModal: document.getElementById('report-modal'),
+    closeReportBtn: document.getElementById('close-report-btn'),
+    reportMeta: document.getElementById('report-meta'),
+    reportEmailInput: document.getElementById('report-email-input'),
+    saveReportEmailBtn: document.getElementById('save-report-email-btn'),
+    reportStatusBox: document.getElementById('report-status-box'),
+    reportBody: document.getElementById('report-body'),
+    sendReportBtn: document.getElementById('send-report-btn'),
   };
 
   // Initialize Leaflet World Map
@@ -639,7 +648,267 @@
     for (const line of state.trailLayers.values()) map.removeLayer(line);
     state.trailLayers.clear();
     state.initialFitDone = false;
-    fetchFleet(false);
+    async function openReportModal() {
+    dom.reportModal.classList.remove('hidden');
+    dom.reportBody.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">Ładowanie raportu 24h...</p>';
+    try {
+      const res = await fetch('/api/report');
+      const { report, emailStatus } = await res.json();
+      renderReportModal(report, emailStatus);
+    } catch (err) {
+      dom.reportStatusBox.textContent = `Błąd pobierania raportu: ${err.message}`;
+    }
+  }
+
+  function renderReportModal(report, emailStatus, overrideMsg = null) {
+    const recipientLabel = emailStatus.recipient || 'nie ustawiono';
+    dom.reportMeta.textContent = `Odbiorca: ${recipientLabel} · Harmonogram: co ${emailStatus.intervalHours}h · Aktywne: ${report.activeAircraftCount}/${report.totalFleet}`;
+    if (document.activeElement !== dom.reportEmailInput) {
+      dom.reportEmailInput.value = emailStatus.recipient || '';
+    }
+
+    if (overrideMsg) {
+      dom.reportStatusBox.textContent = overrideMsg;
+    } else if (!emailStatus.recipient) {
+      dom.reportStatusBox.textContent =
+        'Wpisz powyżej adres e-mail, na który aplikacja ma wysyłać raport dobowy co 24h.';
+    } else if (!emailStatus.mailerConfigured) {
+      dom.reportStatusBox.innerHTML =
+        'Wysyłka e-mail wymaga ustawienia zmiennych środowiskowych <code>SMTP_USER</code> i <code>SMTP_PASS</code> (hasło aplikacji Gmail) lub <code>RESEND_API_KEY</code>. Raport 24h jest nadal zbierany i zapisywany lokalnie.';
+    } else {
+      const lastSent = emailStatus.lastSentAt
+        ? new Date(emailStatus.lastSentAt).toLocaleString('pl-PL')
+        : 'jeszcze nie wysłano';
+      dom.reportStatusBox.textContent = `Poczta skonfigurowana (${emailStatus.mode}). Ostatnia wysyłka: ${lastSent}${emailStatus.lastError ? ` · Błąd: ${emailStatus.lastError}` : ''}`;
+    }
+
+    const rowsHtml = report.rows
+      .map((r) => {
+        const flightsHtml =
+          r.flights.length > 0
+            ? r.flights.map((f) => `<div><strong>${f.callsign}</strong> (${f.route})</div>`).join('')
+            : '<span style="color:var(--text-muted);">Brak aktywności w ostatnich 24h</span>';
+        const lastSeen = r.lastSeenAt
+          ? new Date(r.lastSeenAt).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })
+          : '—';
+        return `
+          <tr>
+            <td><strong>${r.reg}</strong></td>
+            <td>${r.variant}</td>
+            <td>${flightsHtml}</td>
+            <td>${r.maxAltFt ? r.maxAltFt.toLocaleString('pl-PL') + ' ft' : '—'}</td>
+            <td>${r.maxSpeedKt ? r.maxSpeedKt + ' kt' : '—'}</td>
+            <td>${lastSeen}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    dom.reportBody.innerHTML = `
+      <table class="report-table">
+        <thead>
+          <tr>
+            <th>Rejestracja</th>
+            <th>Wariant</th>
+            <th>Zaobserwowane rejsy (24h)</th>
+            <th>Maks. wys.</th>
+            <th>Maks. prędk.</th>
+            <th>Ostatni sygnał</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  dom.reportBtn.addEventListener('click', openReportModal);
+  dom.closeReportBtn.addEventListener('click', () => dom.reportModal.classList.add('hidden'));
+  dom.reportModal.addEventListener('click', (e) => {
+    if (e.target === dom.reportModal) dom.reportModal.classList.add('hidden');
+  });
+  dom.saveReportEmailBtn.addEventListener('click', async () => {
+    const recipient = dom.reportEmailInput.value.trim();
+    dom.saveReportEmailBtn.disabled = true;
+    try {
+      const res = await fetch('/api/report/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        dom.reportStatusBox.textContent = data.message || 'Nieprawidłowy adres e-mail.';
+      } else {
+        const repRes = await fetch('/api/report');
+        const repData = await repRes.json();
+        renderReportModal(
+          repData.report,
+          data.emailStatus,
+          recipient ? `Zapisano adres odbiorcy: ${recipient}` : 'Usunięto adres odbiorcy.'
+        );
+      }
+    } catch (err) {
+      dom.reportStatusBox.textContent = `Błąd zapisu adresu: ${err.message}`;
+    } finally {
+      dom.saveReportEmailBtn.disabled = false;
+    }
+  });
+
+  dom.sendReportBtn.addEventListener('click', async () => {
+    dom.sendReportBtn.disabled = true;
+    dom.sendReportBtn.textContent = 'Wysyłanie...';
+    try {
+      const recipient = dom.reportEmailInput.value.trim();
+      const res = await fetch('/api/report/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient }),
+      });
+      const data = await res.json();
+      if (data.report && data.emailStatus) {
+        renderReportModal(data.report, data.emailStatus, data.message);
+      } else {
+        dom.reportStatusBox.textContent = data.message || 'Błąd wysyłki.';
+      }
+    } catch (err) {
+      dom.reportStatusBox.textContent = `Błąd wysyłki: ${err.message}`;
+    } finally {
+      dom.sendReportBtn.disabled = false;
+      dom.sendReportBtn.textContent = 'Wyślij raport e-mail teraz';
+    }
+  });
+
+  fetchFleet(false);
+  });
+
+  async function openReportModal() {
+    dom.reportModal.classList.remove('hidden');
+    dom.reportBody.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">Ładowanie raportu 24h...</p>';
+    try {
+      const res = await fetch('/api/report');
+      const { report, emailStatus } = await res.json();
+      renderReportModal(report, emailStatus);
+    } catch (err) {
+      dom.reportStatusBox.textContent = `Błąd pobierania raportu: ${err.message}`;
+    }
+  }
+
+  function renderReportModal(report, emailStatus, overrideMsg = null) {
+    const recipientLabel = emailStatus.recipient || 'nie ustawiono';
+    dom.reportMeta.textContent = `Odbiorca: ${recipientLabel} · Harmonogram: co ${emailStatus.intervalHours}h · Aktywne: ${report.activeAircraftCount}/${report.totalFleet}`;
+    if (document.activeElement !== dom.reportEmailInput) {
+      dom.reportEmailInput.value = emailStatus.recipient || '';
+    }
+
+    if (overrideMsg) {
+      dom.reportStatusBox.textContent = overrideMsg;
+    } else if (!emailStatus.recipient) {
+      dom.reportStatusBox.textContent =
+        'Wpisz powyżej adres e-mail, na który aplikacja ma wysyłać raport dobowy co 24h.';
+    } else if (!emailStatus.mailerConfigured) {
+      dom.reportStatusBox.innerHTML =
+        'Wysyłka e-mail wymaga ustawienia zmiennych środowiskowych <code>SMTP_USER</code> i <code>SMTP_PASS</code> (hasło aplikacji Gmail) lub <code>RESEND_API_KEY</code>. Raport 24h jest nadal zbierany i zapisywany lokalnie.';
+    } else {
+      const lastSent = emailStatus.lastSentAt
+        ? new Date(emailStatus.lastSentAt).toLocaleString('pl-PL')
+        : 'jeszcze nie wysłano';
+      dom.reportStatusBox.textContent = `Poczta skonfigurowana (${emailStatus.mode}). Ostatnia wysyłka: ${lastSent}${emailStatus.lastError ? ` · Błąd: ${emailStatus.lastError}` : ''}`;
+    }
+
+    const rowsHtml = report.rows
+      .map((r) => {
+        const flightsHtml =
+          r.flights.length > 0
+            ? r.flights.map((f) => `<div><strong>${f.callsign}</strong> (${f.route})</div>`).join('')
+            : '<span style="color:var(--text-muted);">Brak aktywności w ostatnich 24h</span>';
+        const lastSeen = r.lastSeenAt
+          ? new Date(r.lastSeenAt).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })
+          : '—';
+        return `
+          <tr>
+            <td><strong>${r.reg}</strong></td>
+            <td>${r.variant}</td>
+            <td>${flightsHtml}</td>
+            <td>${r.maxAltFt ? r.maxAltFt.toLocaleString('pl-PL') + ' ft' : '—'}</td>
+            <td>${r.maxSpeedKt ? r.maxSpeedKt + ' kt' : '—'}</td>
+            <td>${lastSeen}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    dom.reportBody.innerHTML = `
+      <table class="report-table">
+        <thead>
+          <tr>
+            <th>Rejestracja</th>
+            <th>Wariant</th>
+            <th>Zaobserwowane rejsy (24h)</th>
+            <th>Maks. wys.</th>
+            <th>Maks. prędk.</th>
+            <th>Ostatni sygnał</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  dom.reportBtn.addEventListener('click', openReportModal);
+  dom.closeReportBtn.addEventListener('click', () => dom.reportModal.classList.add('hidden'));
+  dom.reportModal.addEventListener('click', (e) => {
+    if (e.target === dom.reportModal) dom.reportModal.classList.add('hidden');
+  });
+  dom.saveReportEmailBtn.addEventListener('click', async () => {
+    const recipient = dom.reportEmailInput.value.trim();
+    dom.saveReportEmailBtn.disabled = true;
+    try {
+      const res = await fetch('/api/report/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        dom.reportStatusBox.textContent = data.message || 'Nieprawidłowy adres e-mail.';
+      } else {
+        const repRes = await fetch('/api/report');
+        const repData = await repRes.json();
+        renderReportModal(
+          repData.report,
+          data.emailStatus,
+          recipient ? `Zapisano adres odbiorcy: ${recipient}` : 'Usunięto adres odbiorcy.'
+        );
+      }
+    } catch (err) {
+      dom.reportStatusBox.textContent = `Błąd zapisu adresu: ${err.message}`;
+    } finally {
+      dom.saveReportEmailBtn.disabled = false;
+    }
+  });
+
+  dom.sendReportBtn.addEventListener('click', async () => {
+    dom.sendReportBtn.disabled = true;
+    dom.sendReportBtn.textContent = 'Wysyłanie...';
+    try {
+      const recipient = dom.reportEmailInput.value.trim();
+      const res = await fetch('/api/report/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient }),
+      });
+      const data = await res.json();
+      if (data.report && data.emailStatus) {
+        renderReportModal(data.report, data.emailStatus, data.message);
+      } else {
+        dom.reportStatusBox.textContent = data.message || 'Błąd wysyłki.';
+      }
+    } catch (err) {
+      dom.reportStatusBox.textContent = `Błąd wysyłki: ${err.message}`;
+    } finally {
+      dom.sendReportBtn.disabled = false;
+      dom.sendReportBtn.textContent = 'Wyślij raport e-mail teraz';
+    }
   });
 
   fetchFleet(false);
