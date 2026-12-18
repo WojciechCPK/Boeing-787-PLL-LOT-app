@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PLL LOT Boeing 787 Dreamliner — Radar Floty na Świecie</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo-wrap">
+          <img src="/lot-logo.svg" alt="Polskie Linie Lotnicze LOT" class="brand-logo" />
+        </div>
+        <div>
+          <h1>Boeing 787 Dreamliner — Flota PLL LOT</h1>
+          <p class="subtitle">Położenie wszystkich 15 samolotów na świecie w czasie rzeczywistym (ADS-B)</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="status-pill" id="api-status-pill" title="Źródło danych ADS-B">
+          <span class="dot"></span>
+          <span id="api-status-text">Łączenie z ADS-B...</span>
+        </div>
+
+        <label class="toggle-control" title="Automatyczne odświeżanie co 15 sekund">
+          <input type="checkbox" id="auto-refresh-toggle" checked />
+          <span>Auto 15s</span>
+        </label>
+
+        <label class="toggle-control" title="Symulacja położenia całej floty (do podglądu offline)">
+          <input type="checkbox" id="demo-mode-toggle" />
+          <span>Tryb demo</span>
+        </label>
+
+        <button id="fit-bounds-btn" class="btn btn-secondary" type="button" title="Dopasuj widok mapy do aktywnych samolotów">
+          Pokaż wszystkie
+        </button>
+
+        <button id="refresh-btn" class="btn btn-primary" type="button">
+          Odśwież
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="sidebar">
+        <section class="kpi-grid" aria-label="Podsumowanie floty">
+          <div class="kpi-card">
+            <span class="kpi-label">Flota 787</span>
+            <strong class="kpi-value" id="kpi-total">15</strong>
+          </div>
+          <div class="kpi-card kpi-airborne">
+            <span class="kpi-label">W powietrzu</span>
+            <strong class="kpi-value" id="kpi-airborne">0</strong>
+          </div>
+          <div class="kpi-card kpi-ground">
+            <span class="kpi-label">Na ziemi</span>
+            <strong class="kpi-value" id="kpi-ground">0</strong>
+          </div>
+          <div class="kpi-card kpi-offline">
+            <span class="kpi-label">Brak sygnału</span>
+            <strong class="kpi-value" id="kpi-offline">15</strong>
+          </div>
+        </section>
+
+        <section class="filters-box">
+          <input
+            type="search"
+            id="search-input"
+            placeholder="Szukaj rejestracji (np. SP-LRD) lub rejsu (LOT29)..."
+            aria-label="Szukaj samolotu"
+          />
+          <div class="filter-chips" role="group" aria-label="Filtruj samoloty">
+            <button class="chip active" data-filter="all" type="button">Wszystkie</button>
+            <button class="chip" data-filter="airborne" type="button">W powietrzu</button>
+            <button class="chip" data-filter="B788" type="button">787-8</button>
+            <button class="chip" data-filter="B789" type="button">787-9</button>
+          </div>
+        </section>
+
+        <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+        <section class="fleet-list" id="fleet-list" aria-label="Lista samolotów Boeing 787 PLL LOT">
+          <!-- Wypełniane dynamicznie przez app.js -->
+        </section>
+
+        <footer class="sidebar-footer">
+          <span id="last-updated">Ostatnia aktualizacja: —</span>
+          <span class="legend">
+            <i class="legend-dot b788"></i> 787-8
+            <i class="legend-dot b789"></i> 787-9
+            <i class="legend-dot selected"></i> Wybrany
+          </span>
+        </footer>
+      </aside>
+
+      <section class="map-container">
+        <div id="map" aria-label="Mapa świata z położeniem samolotów Boeing 787 PLL LOT"></div>
+
+        <div id="details-card" class="details-card hidden" aria-live="polite">
+          <div class="details-header">
+            <div>
+              <span class="details-badge" id="det-variant">Boeing 787</span>
+              <h2 id="det-title">SP-LRA</h2>
+              <p id="det-subtitle">LOT —</p>
+            </div>
+            <button id="close-details-btn" class="icon-btn" type="button" aria-label="Zamknij szczegóły">✕</button>
+          </div>
+          <div class="details-grid" id="det-grid">
+            <!-- Wypełniane dynamicznie -->
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="/app.js"></script>
+</body>
+</html>

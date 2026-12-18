@@ -1,0 +1,10 @@
+{
+  "name": "boeing-787-pll-lot-app",
+  "version": "1.0.0",
+  "description": "Webowa aplikacja do śledzenia położenia wszystkich Boeingów 787 Dreamliner PLL LOT na świecie w czasie rzeczywistym",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "MIT"
+}
