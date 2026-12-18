@@ -213,26 +213,47 @@ function normalizeAircraft(fleetItem, fr24Item, adsbItem, index) {
   if (!hasFr24 && !hasAdsb) {
     const last = lastKnownPositions.get(fleetItem.hex);
     const faLast = flightHistory.getForReg(fleetItem.reg)?.lastAirport;
-    const park = last
-      ? last
-      : faLast
-        ? getEstimatedParkCoords(index, faLast.lat, faLast.lon)
-        : getEstimatedParkCoords(index);
+    const destCode = (last?.destIata || faLast?.iata || '').toUpperCase();
+
+    // Prefer exact destination airport coordinates over mid-flight last positions
+    const knownAirport = AIRPORTS[destCode];
+
+    let lat = null;
+    let lon = null;
+    let isEst = false;
+    let label = null;
+
+    if (knownAirport) {
+      lat = knownAirport.lat;
+      lon = knownAirport.lon;
+      label = `Lotnisko postoju: ${knownAirport.iata} (${knownAirport.municipality || knownAirport.name})`;
+    } else if (faLast && typeof faLast.lat === 'number' && typeof faLast.lon === 'number') {
+      lat = faLast.lat;
+      lon = faLast.lon;
+      label = `Lotnisko postoju: ${faLast.iata || 'ostatnie lądowanie'}`;
+    } else if (last && last.onGround && typeof last.lat === 'number' && typeof last.lon === 'number') {
+      lat = last.lat;
+      lon = last.lon;
+      label = `Ostatnia znana pozycja na ziemi${last.destIata ? ` (${last.destIata})` : ''}`;
+    } else {
+      const park = getEstimatedParkCoords(index);
+      lat = park.lat;
+      lon = park.lon;
+      isEst = true;
+      label = 'Brak sygnału (szac. baza WAW)';
+    }
+
     return {
       ...fleetItem,
       status: 'offline',
       onGround: true,
-      isEstimatedPark: !last && !faLast,
-      parkedLabel: last
-        ? `Ostatnia znana pozycja${last.destIata ? ` (${last.destIata})` : ''}`
-        : faLast
-          ? `Lotnisko postoju: ${faLast.iata} (${faLast.name || 'ostatnie lądowanie'})`
-          : 'Brak sygnału (szac. baza WAW)',
+      isEstimatedPark: isEst,
+      parkedLabel: label,
       callsign: last?.callsign || faLast?.callsign || null,
       origIata: last?.origIata || null,
-      destIata: last?.destIata || faLast?.iata || null,
-      lat: park.lat,
-      lon: park.lon,
+      destIata: destCode || null,
+      lat,
+      lon,
       altBaroFt: 0,
       altGeomFt: 0,
       groundSpeedKt: 0,
@@ -269,12 +290,16 @@ function normalizeAircraft(fleetItem, fr24Item, adsbItem, index) {
   const origIata = hasFr24 ? fr24Item.origIata : null;
   const destIata = hasFr24 ? fr24Item.destIata : null;
 
+  // IMPORTANT: Only record ground coordinates when aircraft is actually on the ground!
+  // Never save mid-air cruise coordinates into lastKnownPositions as a ground location!
+  const prevLast = lastKnownPositions.get(fleetItem.hex) || {};
   lastKnownPositions.set(fleetItem.hex, {
-    lat,
-    lon,
+    lat: isOnGround ? lat : prevLast.lat || null,
+    lon: isOnGround ? lon : prevLast.lon || null,
+    onGround: isOnGround,
     callsign,
-    origIata,
-    destIata,
+    origIata: origIata || prevLast.origIata || null,
+    destIata: destIata || prevLast.destIata || null,
     updatedAt: new Date().toISOString(),
   });
 
